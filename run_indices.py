@@ -10,15 +10,18 @@ Combina dos archivos YAML:
 
 Uso:
     python run_indices.py configs/mi_proyecto.yaml
+    python run_indices.py configs/mi_proyecto.yaml --dry-run
 
 Salidas por indice activado (sufijo <mosaico>_<INDICE>_<Ncm>, donde N es
-el pixel REAL del mosaico leido del GeoTIFF — ver pixel_suffix()):
+el pixel REAL del mosaico leido del GeoTIFF — ver project_setup.pixel_suffix):
     *.tif        indice float32, misma grilla/CRS que el mosaico
     *_color.tif  render RGBA (RdYlGn), transparente donde no hay dato
     *_zonas.gpkg poligonos disueltos con etiqueta de zona y area en ha
 Ademas: reporte_indices.md y manifest.json en la carpeta de salida.
 
-La GUI (etapa 2) solo escribe el config y lanza este script.
+Que bandas pide cada indice, que ofrece cada dron y como se valida un config
+vive en project_setup.py (compartido con la GUI). Aqui viven SOLO las formulas
+y el procesamiento. La GUI solo escribe el config y lanza este script.
 """
 
 from __future__ import annotations
@@ -36,35 +39,33 @@ from rasterio import features
 from rasterio.enums import ColorInterp
 from rasterio.windows import Window
 
+import project_setup as ps
+from project_setup import ConfigError, resolve
+
 __version__ = "0.1.0"
 
 # ------------------------------------------------------------------ indices
 # Formulas sobre nombres canonicos de banda (green, red, red_edge, nir, blue).
-# QUE indices ofrece un dron lo dice su perfil (indices_available), no esto.
-INDEX_DEFS = {
-    "ndvi":   (("nir", "red"),
-               lambda b: (b["nir"] - b["red"]) / (b["nir"] + b["red"])),
-    "ndre":   (("nir", "red_edge"),
-               lambda b: (b["nir"] - b["red_edge"]) / (b["nir"] + b["red_edge"])),
-    "gndvi":  (("nir", "green"),
-               lambda b: (b["nir"] - b["green"]) / (b["nir"] + b["green"])),
-    "osavi":  (("nir", "red"),
-               lambda b: 1.16 * (b["nir"] - b["red"]) / (b["nir"] + b["red"] + 0.16)),
-    "lci":    (("nir", "red_edge", "red"),
-               lambda b: (b["nir"] - b["red_edge"]) / (b["nir"] + b["red"])),
-    "ci_re":  (("nir", "red_edge"),
-               lambda b: b["nir"] / b["red_edge"] - 1.0),
-    "mcari":  (("red_edge", "red", "green"),
-               lambda b: ((b["red_edge"] - b["red"]) - 0.2 * (b["red_edge"] - b["green"]))
-                         * (b["red_edge"] / b["red"])),
-    "ndwi_g": (("green", "nir"),
-               lambda b: (b["green"] - b["nir"]) / (b["green"] + b["nir"])),
-    "tgi":    (("red", "green", "blue"),
-               lambda b: -0.5 * (190.0 * (b["red"] - b["green"])
-                                 - 120.0 * (b["red"] - b["blue"]))),
-    "exg":    (("green", "red", "blue"),
-               lambda b: 2.0 * b["green"] - b["red"] - b["blue"]),
+# QUE bandas pide cada indice y QUE mide: project_setup.INDEX_INFO.
+# QUE indices ofrece un dron: su perfil (indices_available). Aqui solo el calculo.
+INDEX_FORMULAS = {
+    "ndvi":   lambda b: (b["nir"] - b["red"]) / (b["nir"] + b["red"]),
+    "ndre":   lambda b: (b["nir"] - b["red_edge"]) / (b["nir"] + b["red_edge"]),
+    "gndvi":  lambda b: (b["nir"] - b["green"]) / (b["nir"] + b["green"]),
+    "osavi":  lambda b: 1.16 * (b["nir"] - b["red"]) / (b["nir"] + b["red"] + 0.16),
+    "lci":    lambda b: (b["nir"] - b["red_edge"]) / (b["nir"] + b["red"]),
+    "ci_re":  lambda b: b["nir"] / b["red_edge"] - 1.0,
+    "mcari":  lambda b: ((b["red_edge"] - b["red"])
+                         - 0.2 * (b["red_edge"] - b["green"]))
+                        * (b["red_edge"] / b["red"]),
+    "ndwi_g": lambda b: (b["green"] - b["nir"]) / (b["green"] + b["nir"]),
+    "tgi":    lambda b: -0.5 * (190.0 * (b["red"] - b["green"])
+                                - 120.0 * (b["red"] - b["blue"])),
+    "exg":    lambda b: 2.0 * b["green"] - b["red"] - b["blue"],
 }
+
+assert set(INDEX_FORMULAS) == set(ps.INDEX_INFO), \
+    "INDEX_FORMULAS y project_setup.INDEX_INFO deben cubrir los mismos indices"
 
 ZONE_LABELS = {1: "bajo", 2: "medio", 3: "alto", 4: "muy_alto"}
 
@@ -80,90 +81,6 @@ HIST_BINS = 65536
 
 def fail(msg: str) -> None:
     sys.exit(f"[ERROR] {msg}")
-
-
-# ------------------------------------------------------------ config/perfil
-
-def load_yaml(path: Path) -> dict:
-    if not path.exists():
-        fail(f"No existe: {path}")
-    with open(path, encoding="utf-8") as f:
-        return yaml.safe_load(f)
-
-
-def resolve(base: Path, p: str) -> Path:
-    q = Path(p)
-    return q if q.is_absolute() else (base / q).resolve()
-
-
-def validate(cfg: dict, profile: dict) -> dict:
-    """Cruza config y perfil ANTES de procesar. Devuelve contexto listo."""
-    proj = cfg.get("project") or {}
-    source = proj.get("source")
-    if source not in ("multispectral", "rgb"):
-        fail("project.source debe ser 'multispectral' o 'rgb'")
-
-    sensor = profile.get(source) or {}
-    if not sensor.get("present", False):
-        fail(f"El perfil '{profile['drone']['name']}' no tiene sensor {source}")
-
-    available = (profile.get("indices_available") or {}).get(source) or []
-    indices = cfg.get("indices") or []
-    if not indices:
-        fail("El config no activa ningun indice (clave 'indices')")
-    for idx in indices:
-        if idx not in INDEX_DEFS:
-            fail(f"Indice desconocido '{idx}'. Soportados: {sorted(INDEX_DEFS)}")
-        if idx not in available:
-            fail(f"El indice '{idx}' no esta en indices_available.{source} del "
-                 f"perfil {profile['drone']['name']}. Disponibles: {available}")
-
-    # nombres de banda -> posicion 1-based en el mosaico, segun el perfil
-    band_names = (sensor.get("band_order") if source == "multispectral"
-                  else sensor.get("bands"))
-    if not band_names:
-        fail(f"El perfil no define el orden de bandas para '{source}'")
-    band_pos = {name: i for i, name in enumerate(band_names, start=1)}
-    for idx in indices:
-        missing = set(INDEX_DEFS[idx][0]) - band_pos.keys()
-        if missing:
-            fail(f"'{idx}' necesita bandas {sorted(missing)} que el perfil "
-                 f"no lista para '{source}'")
-
-    # GSD teorico de captura (informativo): opcional, solo si hay altura.
-    # El sufijo de nombre NO depende de esto: usa el pixel real del mosaico.
-    h = proj.get("flight_height_m")
-    gsd_cm = None
-    if h:
-        if h <= 0:
-            fail("project.flight_height_m debe ser > 0")
-        gsd_cm = (h * sensor["sensor_width_mm"] * 100.0
-                  / (sensor["focal_length_mm"] * sensor["image_width_px"]))
-
-    zones = cfg.get("zones") or {}
-    thresholds = zones.get("thresholds") or {}
-    for idx, thr in thresholds.items():
-        if len(thr) != 3 or sorted(thr) != list(thr):
-            fail(f"zones.thresholds.{idx} debe ser 3 valores crecientes")
-
-    return {
-        "source": source,
-        "indices": indices,
-        "band_pos": band_pos,
-        "gsd_cm": gsd_cm,
-        "min_area": float(zones.get("min_area_m2", 50.0)),
-        "thresholds": thresholds,
-    }
-
-
-def pixel_suffix(px_cm: float) -> str:
-    """Sufijo de resolucion desde el PIXEL REAL del mosaico (transform).
-    Regla de redondeo: >= 1 cm -> entero mas cercano (0.152 m -> '15cm');
-    < 1 cm -> un decimal ('0.8cm'). El nombre describe lo que el archivo ES,
-    no el GSD teorico de vuelo (ese va al manifest/reporte)."""
-    if px_cm < 1.0:
-        return f"{round(px_cm, 1)}cm"
-    return f"{int(round(px_cm))}cm"
 
 
 # ---------------------------------------------------------------- colormap
@@ -206,7 +123,8 @@ def hist_quantile(counts: np.ndarray, edges: np.ndarray, q: float) -> float:
 
 def process_index(idx_name: str, src_path: Path, ctx: dict, out_dir: Path,
                   stem: str, lut: np.ndarray) -> dict:
-    req, formula = INDEX_DEFS[idx_name]
+    req = ps.INDEX_INFO[idx_name]["requires"]
+    formula = INDEX_FORMULAS[idx_name]
     tag = f"{stem}_{idx_name.upper()}_{ctx['px_suffix']}"
     path_idx = out_dir / f"{tag}.tif"
     path_rgb = out_dir / f"{tag}_color.tif"
@@ -404,43 +322,53 @@ def write_manifest(path: Path, results: list[dict], ctx: dict, meta: dict) -> No
 # --------------------------------------------------------------------- main
 
 def main() -> None:
-    if len(sys.argv) != 2:
-        sys.exit("Uso: python run_indices.py <config.yaml>")
-    cfg_path = Path(sys.argv[1]).resolve()
-    cfg = load_yaml(cfg_path)
+    args = [a for a in sys.argv[1:] if not a.startswith("-")]
+    flags = {a for a in sys.argv[1:] if a.startswith("-")}
+    unknown = flags - {"--dry-run"}
+    if len(args) != 1 or unknown:
+        sys.exit("Uso: python run_indices.py <config.yaml> [--dry-run]")
+    dry_run = "--dry-run" in flags
+
+    cfg_path = Path(args[0]).resolve()
+    try:
+        cfg = ps.load_yaml(cfg_path)
+    except ConfigError as e:
+        fail(str(e))
     cfg_dir = cfg_path.parent
-    script_dir = Path(__file__).resolve().parent
 
     proj = cfg.get("project") or {}
     drone = proj.get("drone") or fail("Falta project.drone")
-    dp = Path(drone)
-    profile_path = (resolve(cfg_dir, drone) if dp.suffix == ".yaml"
-                    else script_dir / "drones" / f"{drone}.yaml")
-    profile = load_yaml(profile_path)
-
-    ctx = validate(cfg, profile)
+    # id de dron -> drones/<id>.yaml ; ruta .yaml -> relativa al config
+    ident = (str(resolve(cfg_dir, drone)) if Path(drone).suffix == ".yaml"
+             else drone)
+    try:
+        profile, profile_path = ps.load_drone_profile(ident)
+        ctx = ps.validate_project(cfg, profile)
+    except ConfigError as e:
+        fail(str(e))
 
     ortho = resolve(cfg_dir, proj.get("ortho") or fail("Falta project.ortho"))
     if not ortho.exists():
         fail(f"No existe el mosaico: {ortho}")
     out_dir = resolve(cfg_dir, (cfg.get("output") or {}).get("dir", "."))
-    out_dir.mkdir(parents=True, exist_ok=True)
 
-    with rasterio.open(ortho) as src:
-        if src.count < len(ctx["band_pos"]):
-            fail(f"El mosaico tiene {src.count} banda(s); el perfil espera "
-                 f"{len(ctx['band_pos'])} ({list(ctx['band_pos'])})")
-        if src.crs is None or not src.crs.is_projected:
-            print("[WARN] CRS ausente o geografico: las areas en ha seran "
-                  "erroneas. Exportar el mosaico en CRS proyectado (UTM).")
-        px_cm = src.res[0] * 100.0
-        ctx["px_cm"] = px_cm
-        ctx["px_suffix"] = pixel_suffix(px_cm)
-        if (ctx["gsd_cm"] is not None
-                and abs(px_cm - ctx["gsd_cm"]) / px_cm > 0.2):
-            print(f"[WARN] GSD teorico de captura ({ctx['gsd_cm']:.2f} cm) "
-                  f"difiere del pixel real del mosaico ({px_cm:.2f} cm): el "
-                  "mosaico fue remuestreado o la altura de vuelo no corresponde.")
+    try:
+        info = ps.read_ortho_info(ortho)
+    except ConfigError as e:
+        fail(str(e))
+    if info["count"] < len(ctx["band_pos"]):
+        fail(f"El mosaico tiene {info['count']} banda(s); el perfil espera "
+             f"{len(ctx['band_pos'])} ({list(ctx['band_pos'])})")
+    if not info["crs_projected"]:
+        print("[WARN] CRS ausente o geografico: las areas en ha seran "
+              "erroneas. Exportar el mosaico en CRS proyectado (UTM).")
+    ctx["px_cm"] = info["px_cm"]
+    ctx["px_suffix"] = info["px_suffix"]
+    if (ctx["gsd_cm"] is not None
+            and abs(ctx["px_cm"] - ctx["gsd_cm"]) / ctx["px_cm"] > 0.2):
+        print(f"[WARN] GSD teorico de captura ({ctx['gsd_cm']:.2f} cm) "
+              f"difiere del pixel real del mosaico ({ctx['px_cm']:.2f} cm): el "
+              "mosaico fue remuestreado o la altura de vuelo no corresponde.")
 
     meta = {
         "project": proj.get("name", ortho.stem),
@@ -454,9 +382,37 @@ def main() -> None:
 
     print(f"== {meta['project']} | {meta['drone']} | source={ctx['source']} | "
           f"pixel real {ctx['px_cm']:.2f} cm -> sufijo {ctx['px_suffix']} ==")
+
+    if dry_run:
+        print(f"[DRY-RUN] Perfil de dron: {profile_path}")
+        print(f"[DRY-RUN] Mosaico: {ortho} ({info['width']}x{info['height']} px, "
+              f"{info['count']} bandas, {info['crs'] or 'sin CRS'})")
+        print(f"[DRY-RUN] Bandas usadas del perfil: {ctx['band_pos']}")
+        gsd = (f"{ctx['gsd_cm']:.2f} cm" if ctx["gsd_cm"] is not None
+               else "no calculado (sin flight_height_m)")
+        print(f"[DRY-RUN] GSD teorico de captura: {gsd}")
+        print(f"[DRY-RUN] min_area_m2: {ctx['min_area']}")
+        print(f"[DRY-RUN] Carpeta de salida: {out_dir}")
+        for idx in ctx["indices"]:
+            thr = ctx["thresholds"].get(idx)
+            modo = f"umbrales {thr}" if thr else "cuartiles (p25/p50/p75)"
+            tag = f"{ortho.stem}_{idx.upper()}_{ctx['px_suffix']}"
+            print(f"[DRY-RUN] {idx}: {modo}")
+            for name in (f"{tag}.tif", f"{tag}_color.tif", f"{tag}_zonas.gpkg"):
+                print(f"[DRY-RUN]   -> {name}")
+        print("[DRY-RUN]   -> reporte_indices.md")
+        print("[DRY-RUN]   -> manifest.json")
+        print("[DRY-RUN] Sin cambios en disco. Nada se proceso.")
+        return
+
+    out_dir.mkdir(parents=True, exist_ok=True)
     lut = build_lut()
-    results = [process_index(idx, ortho, ctx, out_dir, ortho.stem, lut)
-               for idx in ctx["indices"]]
+    total = len(ctx["indices"])
+    results = []
+    for i, idx in enumerate(ctx["indices"], start=1):
+        # linea estable que la GUI parsea para la barra de progreso
+        print(f"[PROGRESO] {i}/{total} {idx}", flush=True)
+        results.append(process_index(idx, ortho, ctx, out_dir, ortho.stem, lut))
 
     write_report(out_dir / "reporte_indices.md", results, ctx, meta)
     write_manifest(out_dir / "manifest.json", results, ctx, meta)

@@ -1,17 +1,19 @@
 # ms-agro-toolkit
 
-CLI engine that turns a drone orthomosaic (multispectral or RGB) into
-vegetation-index maps, colorized renders and management-zone polygons.
-A GUI front-end is planned as a second stage: it will only write a project
-config and launch this engine.
+Turns a drone orthomosaic (multispectral or RGB) into vegetation-index maps,
+colorized renders and management-zone polygons. A CLI engine does the work; a
+desktop GUI (tkinter) only writes a project config and launches that engine.
 
-## Architecture — three files combine
+## Architecture — files combine
 
 | File | Role |
 |---|---|
 | `drones/*.yaml` | **Sensor profile.** Bands and their order in the exported mosaic, which indices are computable, sensor data for GSD. |
 | `configs/*.yaml` | **Project.** Orthomosaic path, drone profile, source (`multispectral` \| `rgb`), active indices, zone mode, optional per-index thresholds, `min_area_m2`, flight height, output folder. |
-| `run_indices.py` | Reads both, validates, generates. |
+| `project_setup.py` | **Shared logic** (CLI + GUI): index metadata (required bands + short descriptor), drone-profile loading, mosaic reading (real pixel → name suffix), config build/validate/write. Single validation gate, so CLI and GUI cannot diverge. |
+| `run_indices.py` | **Engine.** Reads both YAMLs, validates via `project_setup`, generates. Holds the formulas — and nothing else does. |
+| `agro_gui.py` | **GUI.** Writes the config and runs the engine as a subprocess. No formulas, no band positions, no index logic. |
+| `lanzar_agro.bat` | Launcher: activates the conda env named in `environment.yml`, then opens the GUI. |
 
 Golden rule: the code contains no band positions, availability rules or
 project paths. The drone profile says what is *possible*; the config says
@@ -24,8 +26,26 @@ error before any processing.
 ```bash
 conda env create -f environment.yml
 conda activate ms-agro-toolkit
-python run_indices.py configs/my_field.yaml
+python run_indices.py configs/my_field.yaml            # generate
+python run_indices.py configs/my_field.yaml --dry-run  # validate + list outputs, touch nothing
 ```
+
+### GUI
+
+Double-click `lanzar_agro.bat` (or `python agro_gui.py` inside the env). Three
+zones: **project** (tabs: drone / input / indices / zones), **execution**
+(dry-run, generate, cancel) and a live **log**.
+
+- The **Indices** tab lists *only* what the loaded drone profile declares under
+  `indices_available` for the chosen source — pick `rgb` on the Mavic 3M and the
+  red-edge indices (NDRE, LCI, CI-RE, MCARI) are simply not there.
+- Loading an existing config from the dropdown repopulates every tab (edit mode).
+- Saving validates through the same gate the CLI uses (`project_setup.validate_project`):
+  readable mosaic, requested indices ⊆ the profile's `indices_available`, thresholds
+  strictly increasing.
+- The engine runs as a subprocess with output streamed live (the window never
+  freezes); **Cancel** kills the whole process tree. Green = exit 0, amber =
+  finished with `[WARN]`, red = failure.
 
 Outputs per active index (name suffix `<mosaic>_<INDEX>_<Ncm>`, where N is
 the mosaic's **real pixel size** read from the GeoTIFF transform — the name
