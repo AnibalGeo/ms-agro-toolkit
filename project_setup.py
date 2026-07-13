@@ -35,6 +35,17 @@ QUARTILE_WARNING_SHORT = (
     "diagnostico absoluto usa umbrales."
 )
 
+MIN_AREA_DEFAULT = 50.0
+
+# Descriptor de zones.min_area_m2 (fuente unica: la GUI lo lee de aqui).
+MIN_AREA_HELP = (
+    "Area minima de poligono: las zonas mas chicas se absorben en la vecina. "
+    "Las zonas contiguas del mismo nivel ya se disuelven en un solo poligono, "
+    "asi que subirlo limpia el mapa de manchas fragmentadas. Subelo en campos "
+    "grandes (500-1000 m2) para un mapa legible; bajalo en ensayos o viveros "
+    "donde importa el detalle fino."
+)
+
 
 class ConfigError(Exception):
     """Config o perfil invalido. El CLI la convierte en '[ERROR] ...' y sale;
@@ -246,7 +257,7 @@ def list_configs() -> list[Path]:
 
 def build_config(name: str, ortho: str, drone: str, source: str,
                  indices: list[str], mode: str = "quartiles",
-                 thresholds: dict | None = None, min_area_m2: float = 50.0,
+                 thresholds: dict | None = None, min_area_m2: float = MIN_AREA_DEFAULT,
                  flight_height_m: float | None = None,
                  out_dir: str = "") -> dict:
     """Arma el dict del config con el mismo esquema que configs/template.yaml."""
@@ -326,7 +337,7 @@ def validate_project(cfg: dict, profile: dict) -> dict:
         if len(thr) != 3 or sorted(thr) != list(thr):
             raise ConfigError(f"zones.thresholds.{idx} debe ser 3 valores crecientes")
 
-    min_area = float(zones.get("min_area_m2", 50.0))
+    min_area = float(zones.get("min_area_m2", MIN_AREA_DEFAULT))
     if min_area <= 0:
         raise ConfigError("zones.min_area_m2 debe ser > 0")
 

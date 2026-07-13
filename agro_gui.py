@@ -64,7 +64,7 @@ class AgroGUI(tk.Tk):
         self.var_out = tk.StringVar()
         self.var_height = tk.StringVar()
         self.var_mode = tk.StringVar(value="quartiles")
-        self.var_min_area = tk.StringVar(value="50")
+        self.var_min_area = tk.StringVar(value=f"{ps.MIN_AREA_DEFAULT:g}")
         self.var_status = tk.StringVar(value="Listo.")
 
         self._build_ui()
@@ -221,12 +221,19 @@ class AgroGUI(tk.Tk):
         ttk.Radiobutton(row, text="Umbrales", value="thresholds",
                         variable=self.var_mode,
                         command=self.refresh_thresholds).pack(side="left")
-        ttk.Label(row, text="   Area minima de poligono (m2):").pack(side="left")
-        ttk.Entry(row, textvariable=self.var_min_area, width=8).pack(side="left", padx=6)
+
+        area = ttk.Frame(f)
+        area.pack(fill="x", pady=(10, 0))
+        ttk.Label(area, text="Area minima de poligono (m2):").pack(side="left")
+        ttk.Entry(area, textvariable=self.var_min_area, width=8).pack(side="left", padx=6)
+        ttk.Label(area, foreground="#666",
+                  text=f"(default {ps.MIN_AREA_DEFAULT:g})").pack(side="left")
+        ttk.Label(f, foreground="#555", justify="left", wraplength=900,
+                  text=ps.MIN_AREA_HELP).pack(anchor="w", pady=(2, 0))
 
         ttk.Label(f, foreground=COLOR_WARN, justify="left", wraplength=900,
                   text="ADVERTENCIA: " + ps.QUARTILE_WARNING_SHORT).pack(
-            anchor="w", pady=(8, 4))
+            anchor="w", pady=(10, 4))
         self.frm_thr = ttk.LabelFrame(f, text="Umbrales por indice (3 valores "
                                              "crecientes, ej. 0.2, 0.4, 0.6)",
                                       padding=8)
@@ -411,7 +418,7 @@ class AgroGUI(tk.Tk):
         zones = cfg.get("zones") or {}
         thr = zones.get("thresholds") or {}
         self.var_mode.set("thresholds" if thr else zones.get("mode", "quartiles"))
-        self.var_min_area.set(str(zones.get("min_area_m2", 50)))
+        self.var_min_area.set(f"{float(zones.get('min_area_m2', ps.MIN_AREA_DEFAULT)):g}")
         self.refresh_thresholds()
         for idx, vals in thr.items():
             if idx in self.thr_vars:
@@ -445,10 +452,15 @@ class AgroGUI(tk.Tk):
         except ValueError:
             raise ConfigError(f"Altura de vuelo invalida: '{height}'")
 
+        raw_area = self.var_min_area.get().strip()
         try:
-            min_area = float(self.var_min_area.get().replace(",", "."))
+            min_area = float(raw_area.replace(",", "."))
         except ValueError:
-            raise ConfigError(f"Area minima invalida: '{self.var_min_area.get()}'")
+            raise ConfigError(f"Area minima de poligono invalida: '{raw_area}'. "
+                              "Debe ser un numero en m2 (ej. 50).")
+        if min_area <= 0:
+            raise ConfigError(f"Area minima de poligono debe ser > 0 m2; "
+                              f"recibi {min_area:g}.")
 
         indices = self.active_indices()
         if not indices:
