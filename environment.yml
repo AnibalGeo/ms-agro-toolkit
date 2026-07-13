@@ -1,0 +1,11 @@
+name: ms-agro-toolkit
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - rasterio
+  - numpy
+  - geopandas
+  - shapely
+  - matplotlib
+  - pyyaml

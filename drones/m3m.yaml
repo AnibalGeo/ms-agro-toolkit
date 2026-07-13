@@ -1,0 +1,58 @@
+# ============================================================
+# PERFIL DE DRON — DJI Mavic 3M (Multispectral)
+# ============================================================
+# Este archivo describe el SENSOR, no el proyecto. Para usar otro dron,
+# copia este archivo, renómbralo (ej. drones/altum_pt.yaml) y cambia los
+# valores. La GUI del toolkit lee este perfil para: (a) saber qué bandas
+# tiene el dron y en qué orden exporta el mosaico, (b) qué índices son
+# calculables con esas bandas, (c) calcular el GSD a una altura dada.
+#
+# Fuente de los datos: ficha técnica oficial DJI Mavic 3M.
+# ============================================================
+
+drone:
+  name: "DJI Mavic 3M"
+  short_id: "m3m"              # se usa en nombres de archivo si se desea
+  type: "multispectral"        # multispectral | rgb
+
+# ---- SENSOR MULTIESPECTRAL (el que alimenta los índices) ----
+# El M3M tiene 4 bandas espectrales y NO tiene banda azul.
+multispectral:
+  present: true
+  resolution_mp: 5             # 2592 x 1944
+  sensor_width_mm: 4.71        # 1/2.8" CMOS (aprox; ajustar si DJI publica exacto)
+  focal_length_mm: 4.34        # equiv. 25 mm; focal real aprox del 1/2.8"
+  image_width_px: 2592
+  # Orden en que las bandas aparecen en el ortomosaico exportado.
+  # band_order define qué banda física es cada índice de banda del TIF.
+  # Verificable en la GUI con "detectar bandas" (lee descripciones del TIF).
+  band_order: [green, red, red_edge, nir]
+  bands:
+    green:     { center_nm: 560, fwhm_nm: 16 }
+    red:       { center_nm: 650, fwhm_nm: 16 }
+    red_edge:  { center_nm: 730, fwhm_nm: 16 }
+    nir:       { center_nm: 860, fwhm_nm: 26 }
+
+# ---- CÁMARA RGB (20 MP) — para índices solo-RGB (TGI, ExG) ----
+# GSD ~4x más fino que la multiespectral a igual altura: NO mezclar grillas.
+rgb:
+  present: true
+  resolution_mp: 20            # 5280 x 3956
+  sensor_width_mm: 17.3        # 4/3 CMOS
+  focal_length_mm: 12.29       # equiv. 24 mm
+  image_width_px: 5280
+  bands: [red, green, blue]    # las 3 RGB (+ alpha si el mosaico lo trae)
+
+# ---- ÍNDICES CALCULABLES con este dron ----
+# La GUI muestra SOLO estos como activables. Un dron sin red_edge no
+# ofrecería ndre/lci/ci_re/mcari; uno sin nir no ofrecería casi ninguno MS.
+indices_available:
+  multispectral: [ndvi, ndre, gndvi, osavi, lci, ci_re, mcari, ndwi_g]
+  rgb: [tgi, exg]
+
+# ---- GSD de referencia (informativo; la GUI recalcula según altura real) ----
+# GSD (cm/px) = (altura_m * sensor_width_mm * 100) / (focal_mm * image_width_px)
+gsd_reference:
+  altura_m: 100
+  gsd_multispectral_cm: null   # la GUI lo calcula desde los datos de arriba
+  gsd_rgb_cm: null

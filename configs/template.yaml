@@ -1,0 +1,37 @@
+# ============================================================
+# CONFIG DE PROYECTO — ms-agro-toolkit (plantilla)
+# Copiar, renombrar (ej. configs/mi_predio.yaml) y ajustar.
+# Los configs de proyecto son privados: gitignorados salvo esta plantilla.
+# Lanzar con:  python run_indices.py configs/mi_predio.yaml
+# ============================================================
+
+project:
+  name: "mi_predio"
+  # Ruta al ortomosaico (absoluta, o relativa a este archivo)
+  ortho: "D:/vuelos/mi_predio/ortho_ms.tif"
+  # Perfil de dron: id en drones/<id>.yaml (ej. m3m) o ruta a un .yaml
+  drone: "m3m"
+  # Que sensor alimenta los indices: multispectral | rgb
+  source: "multispectral"
+  # Altura de vuelo en metros — OPCIONAL, solo informativo: calcula el
+  # "gsd_teorico_captura_cm" del manifest/reporte. El sufijo de nombre
+  # <mosaico>_<INDICE>_<Ncm> usa el pixel REAL del mosaico, no esto.
+  flight_height_m: 100
+
+# Indices a generar en esta corrida (deben estar en indices_available
+# del perfil de dron para el source elegido; si no -> error antes de procesar)
+indices: [ndvi, ndre]
+
+zones:
+  # Modo por defecto: cuartiles del predio (p25/p50/p75 -> bajo/medio/alto/muy_alto)
+  mode: "quartiles"
+  # Umbrales opcionales POR INDICE (3 valores crecientes). Si un indice
+  # aparece aqui, sus umbrales reemplazan a los cuartiles.
+  thresholds: {}
+  #  ndvi: [0.2, 0.4, 0.6]
+  # Area minima de poligono de zona en m2 (parches menores se absorben)
+  min_area_m2: 50
+
+output:
+  # Carpeta de salida (absoluta, o relativa a este archivo)
+  dir: "../salidas/mi_predio"

@@ -1,0 +1,23 @@
+# configs de proyecto son privados; solo se versiona la plantilla
+configs/*.yaml
+!configs/template.yaml
+
+# salidas generadas
+salidas/
+
+# script original de referencia (superseded por run_indices.py)
+ms_index_zones.py
+
+__pycache__/
+*.pyc
+
+
+# rasters y vectoriales de salida — nunca al repo (pesan cientos de MB)
+*.tif
+*.tiff
+*.gpkg
+*.shp
+*.shx
+*.dbf
+*.prj
+*.cpg
